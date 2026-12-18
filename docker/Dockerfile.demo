@@ -1,0 +1,53 @@
+# X-Ray (IROS 2020) occupancy-distribution network: benchmark / training image.
+#
+# The upstream Dockerfile (nvidia/cudagl:11.1-devel-ubuntu20.04) no longer builds: apt-get update
+# fails on the rotated NVIDIA CUDA repository key (NO_PUBKEY A4B469963BF863CC). The torch 1.9.0+cu111
+# wheel ships its own CUDA runtime and cuDNN, so this image starts from plain Ubuntu 20.04 instead
+# and keeps the upstream Python stack (Python 3.8, torch 1.9.0+cu111, torchvision 0.10.0+cu111).
+#
+# Data (not baked in): the project website https://sites.google.com/berkeley.edu/x-ray links
+#   dataset.zip    (Google Drive id 1OX80V4CAj0BLbedZyJYBP0lRV1gx73rZ, 8.3 GB)
+#   xray_model.zip (Google Drive id 1RV815Es-WMNHTAp8WCi0sg4U5ziBLFKd, 247 MB)
+# (the ids in scripts/download_*.sh are dead).
+# docker/fetch_data.sh <dir> downloads and unzips both.
+#
+# Build (from the repository root):
+#   docker build -f docker/Dockerfile.demo -t osrr/berkeleyautomation__xray:demo .
+# Demo: benchmark the released model on the released test split (per-aspect-ratio Table I metrics):
+#   docker run --rm --gpus all --shm-size=8g -v <data>/dataset:/dataset:ro -v <data>/models:/models:ro \
+#     osrr/berkeleyautomation__xray:demo
+#   (MAX_IND=<n> limits the test images; default all. Prints "[demo] RESULT: PASS|FAIL".)
+# Training (paper-style, writes to /out):
+#   docker run --rm --gpus all --shm-size=8g -v <data>/dataset:/dataset:ro -v <out>:/out \
+#     osrr/berkeleyautomation__xray:demo bash /opt/xray/docker/train.sh
+FROM ubuntu:20.04
+
+ARG DEBIAN_FRONTEND=noninteractive
+ENV TZ=Etc/UTC
+
+RUN apt-get update -y && \
+    apt-get install -y --no-install-recommends \
+        python3-pip python3-dev \
+        libgl1 libglib2.0-0 libsm6 libxext6 libxrender1 \
+        libfreetype6 libpng16-16 && \
+    rm -rf /var/lib/apt/lists/*
+
+RUN pip3 install --no-cache-dir \
+    torch==1.9.0+cu111 torchvision==0.10.0+cu111 -f https://download.pytorch.org/whl/torch_stable.html
+
+# Upstream requirements (setup.py), pinned to versions that still work on Python 3.8 and with
+# the deprecated numpy aliases (np.int) used by xray/utils.py; ruamel.yaml>=0.18 removed the yaml.load()
+# used by autolab_core.YamlConfig.
+RUN pip3 install --no-cache-dir \
+    numpy==1.23.5 autolab_core==1.1.1 opencv-python-headless==4.8.1.78 pandas==1.5.3 \
+    prettytable==3.9.0 "ruamel.yaml<0.18" seaborn==0.12.2 scikit-image==0.19.3 matplotlib==3.7.3 tqdm==4.66.1
+
+COPY . /opt/xray
+RUN pip3 install --no-cache-dir --no-deps /opt/xray && \
+    useradd -m -u 1000 xray
+
+WORKDIR /opt/xray
+USER xray
+# fcn_resnet50() loads the ImageNet ResNet-50 backbone weights at construction: cache them in the image
+RUN python3 -c "import torchvision; torchvision.models.resnet50(pretrained=True)"
+CMD ["bash", "/opt/xray/docker/run_demo.sh"]
